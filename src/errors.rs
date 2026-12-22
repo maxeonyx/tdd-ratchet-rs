@@ -202,7 +202,7 @@ fn format_tdd_violations(violations: &[&Violation]) -> ReportSection {
             "It checks git history because a test must fail before it is allowed to pass, so the test describes the desired behavior before the implementation exists.",
         ),
         problem: "One or more tests violated the failing-first rule: tdd-ratchet could not find a commit where the test was failing before a later commit made it pass.".into(),
-        fix: "Do not hand-edit `.test-status.json`; the trusted ledger workflow writes it. Write the failing test, run `cargo ratchet`, commit and push the test code, then wait for the workflow's bot commit to record it as `pending`. Only then write the implementation, rerun the ratchet, and push the implementation so the workflow can record `passing`. If the behavior already works, temporarily break the implementation, push the test while it is failing, and wait for the `pending` bot commit; then restore the implementation and push the green change. If history is already wrong, rebase so the commits follow that sequence.".into(),
+        fix: "Do not hand-edit `.test-status.json`; the trusted ledger workflow writes it. Write the failing test, run `cargo ratchet`, commit and push the test code, then wait for the workflow's bot commit to record it as `pending`. Only then write the implementation, rerun the ratchet, and push the implementation so the workflow can record `passing`. If the behavior already works, temporarily break the implementation, push the test while it is failing, and wait for the `pending` bot commit; then restore the implementation and push the green change. If history is already wrong, rebase so the commits follow that sequence. If a merge dropped the tests from `.test-status.json`, redo the merge and keep the entries of both sides.".into(),
         details,
         extra: None,
     }
@@ -291,7 +291,7 @@ fn format_removal_violations(removal_violations: &[&Violation]) -> ReportSection
             "Intentional test retirement must be explicit, because silently dropping a tracked test would weaken the suite without recording that decision.",
         ),
         problem: "A `removals` instruction is invalid, so tdd-ratchet cannot safely retire the tracked test from the committed behavior set.".into(),
-        fix: "Use `removals` in `.tdd-ratchet.json` only for tests that are currently tracked in committed status, are absent from the current test run, and are not also involved in a rename. Then run `cargo ratchet` and push the test removal with that instruction so the trusted workflow can update the ledger.".into(),
+        fix: "Use `removals` in `.tdd-ratchet.json` only for tests that are currently tracked in committed status, are absent from the current test run, and are not also involved in a rename. If the workflow has already recorded the removal, delete the instruction. Otherwise run `cargo ratchet` and push the test removal with that instruction so the trusted workflow can update the ledger.".into(),
         details,
         extra: None,
     }
@@ -350,7 +350,7 @@ fn format_missing_gatekeeper() -> ReportSection {
 
 fn format_regressions(violations: &[&Violation]) -> ReportSection {
     let count = violations.len();
-    let test_word = if count == 1 { "test is" } else { "tests are" };
+    let tests_were = if count == 1 { "test was" } else { "tests were" };
     let details = violations
         .iter()
         .map(|violation| match violation {
@@ -366,7 +366,7 @@ fn format_regressions(violations: &[&Violation]) -> ReportSection {
         why: story_14_why(
             "Once a test is accepted as passing, later failures mean the protected behavior regressed and the suite is no longer keeping that promise.",
         ),
-        problem: format!("{count} tracked passing {test_word} was previously tracked as passing but is now failing in the current run."),
+        problem: format!("{count} {tests_were} previously tracked as passing but failed in the current run."),
         fix: "Restore the passing behavior and rerun `cargo ratchet`. Do not downgrade or hand-edit `.test-status.json`; if the old test is intentionally obsolete, use a rename or removal instruction in `.tdd-ratchet.json` and let the trusted workflow record the result.".into(),
         details,
         extra: None,

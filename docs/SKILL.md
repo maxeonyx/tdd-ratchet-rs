@@ -9,7 +9,7 @@ Use `tdd-ratchet` to enforce the rule that new tests must fail first before they
 
 ## Install
 
-Download the latest release from https://tdd-ratchet.maxeonyx.com/releases and place `cargo-ratchet` on your `PATH`.
+Put the latest release of `cargo-ratchet` on your `PATH`. It needs `cargo nextest`.
 
 ```bash
 curl -Lo ~/.cargo/bin/cargo-ratchet https://tdd-ratchet.maxeonyx.com/releases/cargo-ratchet-x86_64-linux
@@ -23,4 +23,4 @@ cargo ratchet         # Verify history and preview the next trusted ledger state
 cargo ratchet --init  # One-time adoption snapshot, before enabling the trusted workflow
 ```
 
-After adoption, do not commit `.test-status.json` by hand. Push each red or green code commit to a pull request and let the trusted ledger workflow record the corresponding status. Put deliberate test `renames` or `removals` in `.tdd-ratchet.json`.
+After adoption, do not commit `.test-status.json` by hand. Push each red or green code commit to a pull request and let the trusted ledger workflow record the corresponding status, then take its commit with `git restore .test-status.json && git pull`. Put deliberate test `renames` or `removals` in `.tdd-ratchet.json`.

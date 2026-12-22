@@ -23,6 +23,11 @@ enum TransitionViolation {
 /// ratchet itself sets TDD_RATCHET=1 when running tests.
 pub const GATEKEEPER_TEST_NAME: &str = "tdd_ratchet_gatekeeper";
 
+/// Whether a full test name (`package::target$module::test`) is a gatekeeper's.
+pub fn is_gatekeeper(test_name: &str) -> bool {
+    test_name.rsplit(['$', ':']).next() == Some(GATEKEEPER_TEST_NAME)
+}
+
 /// The complete result of evaluating the ratchet. Contains all violations
 /// (ratchet rules, history, gatekeeper) and the updated status file.
 #[derive(Debug, Clone)]
@@ -107,9 +112,7 @@ pub fn evaluate(
     let mut warnings = Vec::new();
 
     // 1. Check gatekeeper presence
-    let has_gatekeeper = results
-        .iter()
-        .any(|r| r.name.ends_with(GATEKEEPER_TEST_NAME));
+    let has_gatekeeper = results.iter().any(|r| is_gatekeeper(&r.name));
     if !has_gatekeeper {
         violations.push(Violation::MissingGatekeeper);
     }
@@ -397,7 +400,7 @@ fn apply_transitions(status: &TrackedStatus, results: &[TestResult]) -> Transiti
                 updated.set_test_state(result.name.clone(), TestState::Pending);
             }
             (None, TestOutcome::Passed) => {
-                if result.name.ends_with(GATEKEEPER_TEST_NAME) {
+                if is_gatekeeper(&result.name) {
                     updated.set_test_state(result.name.clone(), TestState::Passing);
                 } else {
                     violations.push(TransitionViolation::NewTestPassed {

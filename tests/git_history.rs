@@ -122,6 +122,7 @@ fn pending_on_a_sibling_branch_does_not_authorize_passing() {
         commit: commit.to_string(),
         parents: parents.iter().map(|parent| (*parent).to_string()).collect(),
         status: serde_json::from_str::<StatusFile>(status).unwrap(),
+        removals: Default::default(),
     };
     let snapshots = vec![
         snapshot("adoption", &[], r#"{"tests":{"existing":"passing"}}"#),
