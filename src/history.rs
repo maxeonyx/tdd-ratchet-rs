@@ -1,7 +1,7 @@
 // Git history inspection: verify no test skipped the pending state.
 
-use crate::ratchet::GATEKEEPER_TEST_NAME;
-use crate::status::{StatusFile, TestState};
+use crate::ratchet::is_gatekeeper;
+use crate::status::{StatusFile, TestState, WorkingTreeInstructions};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -20,12 +20,22 @@ pub enum HistoryViolation {
     LedgerDeleted { commit: String },
 }
 
-/// A snapshot of the status file at a specific commit.
+/// The ledger at a specific commit, and the removals declared there.
 #[derive(Debug, Clone)]
 pub struct HistorySnapshot {
     pub commit: String,
     pub parents: Vec<String>,
     pub status: StatusFile,
+    pub removals: BTreeSet<String>,
+}
+
+impl HistorySnapshot {
+    /// Whether the test of this name was explicitly removed or renamed here, so
+    /// that an older test of the same name is a different test.
+    fn gave_up(&self, name: &str) -> bool {
+        (self.removals.contains(name) || self.status.renames.values().any(|old| old == name))
+            && !self.status.tests.contains_key(name)
+    }
 }
 
 /// Collect status file snapshots from git history.
@@ -34,7 +44,7 @@ pub struct HistorySnapshot {
 /// committed .test-status.json. The first snapshot is the sole adoption
 /// snapshot; every later snapshot is validated against the complete record.
 pub fn collect_history_snapshots(repo_path: &Path) -> Result<Vec<HistorySnapshot>, git2::Error> {
-    let repo = git2::Repository::open(repo_path)?;
+    let repo = open_with_full_history(repo_path)?;
 
     let mut snapshots = Vec::new();
 
@@ -54,6 +64,7 @@ pub fn collect_history_snapshots(repo_path: &Path) -> Result<Vec<HistorySnapshot
                     .map(|parent| parent.to_string())
                     .collect(),
                 status: sf,
+                removals: removals_at_commit(&repo, oid)?,
             });
         }
     }
@@ -62,7 +73,7 @@ pub fn collect_history_snapshots(repo_path: &Path) -> Result<Vec<HistorySnapshot
 }
 
 pub fn read_head_status(repo_path: &Path) -> Result<Option<StatusFile>, git2::Error> {
-    let repo = git2::Repository::open(repo_path)?;
+    let repo = open_with_full_history(repo_path)?;
     let head = repo.head()?.peel_to_commit()?;
     status_file_at_commit(&repo, head.id())
 }
@@ -136,6 +147,7 @@ fn collect_ancestor_states(
         let Some(ancestor) = snapshots_by_commit.get(commit.as_str()) else {
             continue;
         };
+        names.retain(|name| !ancestor.gave_up(name));
         expand_identity_names(&mut names, &ancestor.status);
 
         let seen_names = seen_names_by_commit.entry(commit).or_default();
@@ -177,10 +189,6 @@ fn expand_identity_names(names: &mut BTreeSet<String>, status: &StatusFile) {
     }
 }
 
-fn is_gatekeeper(test_name: &str) -> bool {
-    test_name.ends_with(GATEKEEPER_TEST_NAME)
-}
-
 /// Convenience: collect snapshots and check them in one call.
 pub fn check_history(repo_path: &Path) -> Result<Vec<HistoryViolation>, git2::Error> {
     let snapshots = collect_history_snapshots(repo_path)?;
@@ -217,28 +225,66 @@ fn check_ledger_continuity(
     Ok(violations)
 }
 
+fn open_with_full_history(repo_path: &Path) -> Result<git2::Repository, git2::Error> {
+    let repo = git2::Repository::open(repo_path)?;
+    if repo.is_shallow() {
+        return Err(git2::Error::from_str(
+            "this is a shallow clone, so the commits that show whether each test failed first are missing. Run `git fetch --unshallow`, or give `actions/checkout` the input `fetch-depth: 0`, then rerun",
+        ));
+    }
+    Ok(repo)
+}
+
 /// Read .test-status.json from a specific commit's tree.
 fn status_file_at_commit(
     repo: &git2::Repository,
     oid: git2::Oid,
 ) -> Result<Option<StatusFile>, git2::Error> {
-    let commit = repo.find_commit(oid)?;
-    let tree = commit.tree()?;
-
-    let entry = match tree.get_name(".test-status.json") {
-        Some(e) => e,
-        None => return Ok(None),
+    let Some(blob) = file_at_commit(repo, oid, ".test-status.json")? else {
+        return Ok(None);
     };
-
-    let blob = repo.find_blob(entry.id())?;
     let content = std::str::from_utf8(blob.content())
         .map_err(|e| git2::Error::from_str(&format!("Invalid UTF-8 in .test-status.json: {e}")))?;
 
     match StatusFile::parse_historical_from_str(content, Path::new(".test-status.json")) {
         Ok(sf) => Ok(Some(sf)),
         Err(e) => Err(git2::Error::from_str(&format!(
-            "Failed to parse .test-status.json at {}: {}",
-            oid, e
+            "Failed to parse .test-status.json at {oid}: {e}"
         ))),
     }
+}
+
+/// Read the `removals` of .tdd-ratchet.json from a specific commit's tree.
+///
+/// A file that does not parse declared nothing: the ratchet refused to run with it.
+fn removals_at_commit(
+    repo: &git2::Repository,
+    oid: git2::Oid,
+) -> Result<BTreeSet<String>, git2::Error> {
+    let blob = file_at_commit(repo, oid, ".tdd-ratchet.json")?;
+    Ok(blob
+        .and_then(|blob| serde_json::from_slice::<WorkingTreeInstructions>(blob.content()).ok())
+        .unwrap_or_default()
+        .removals)
+}
+
+fn file_at_commit<'repo>(
+    repo: &'repo git2::Repository,
+    oid: git2::Oid,
+    name: &str,
+) -> Result<Option<git2::Blob<'repo>>, git2::Error> {
+    let tree = repo.find_commit(oid)?.tree()?;
+    let Some(entry) = tree.get_name(name) else {
+        return Ok(None);
+    };
+    repo.find_blob(entry.id()).map(Some).map_err(|error| {
+        if error.code() != git2::ErrorCode::NotFound {
+            return error;
+        }
+        git2::Error::from_str(
+            &format!(
+                "this clone does not have `{name}` as it was at commit {oid}. A partial clone (`--filter=blob:none`) leaves old file contents out: run `git fetch --refetch --no-filter`, then rerun"
+            ),
+        )
+    })
 }

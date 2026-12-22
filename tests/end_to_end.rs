@@ -1369,3 +1369,77 @@ fn feature_b_works() {
     );
     dir.pass();
 }
+
+#[test]
+fn non_test_checks_in_the_ledger_survive_a_run() {
+    let dir = TestDir::new();
+    create_test_project(dir.path());
+    add_gatekeeper(dir.path());
+    let (ok, out) = run_ratchet_init(dir.path());
+    assert!(ok, "init should succeed: {out}");
+
+    let ledger_path = dir.path().join(".test-status.json");
+    let read_ledger = || -> serde_json::Value {
+        serde_json::from_str(&fs::read_to_string(&ledger_path).unwrap()).unwrap()
+    };
+    let mut ledger = read_ledger();
+    ledger["checks"] = serde_json::json!({"clippy": "passing", "fmt": "pending"});
+    fs::write(&ledger_path, ledger.to_string()).unwrap();
+    git_add_commit(dir.path(), "Adopt with checks");
+
+    let (ok, out) = run_ratchet(dir.path());
+    assert!(ok, "the run should succeed: {out}");
+    assert_eq!(read_ledger()["checks"], ledger["checks"]);
+    dir.pass();
+}
+
+#[test]
+fn a_first_run_before_adoption_leads_to_a_working_init() {
+    let dir = TestDir::new();
+    create_test_project(dir.path());
+    add_gatekeeper(dir.path());
+    set_test_file(
+        dir.path(),
+        "existing.rs",
+        "#[test]\nfn already_works() {}\n",
+    );
+    git_add_commit(dir.path(), "An existing project");
+
+    let (ok, out) = run_ratchet(dir.path());
+    assert!(!ok, "an unadopted passing test is new: {out}");
+    assert!(
+        out.contains("cargo ratchet --init"),
+        "an existing project should be sent to adoption, not told to break its tests: {out}"
+    );
+
+    let (ok, out) = run_ratchet_init(dir.path());
+    assert!(
+        !ok,
+        "init must not overwrite a file it did not write: {out}"
+    );
+    assert!(
+        out.contains("not committed") && out.contains("delete"),
+        "init should say that the file is only a preview, and what to do with it: {out}"
+    );
+
+    fs::remove_file(dir.path().join(".test-status.json")).unwrap();
+    let (ok, out) = run_ratchet_init(dir.path());
+    assert!(ok, "following the advice should work: {out}");
+    dir.pass();
+}
+
+#[test]
+fn running_in_a_subdirectory_names_the_repository_root() {
+    let dir = TestDir::new();
+    create_test_project(dir.path());
+
+    let (ok, out) = run_ratchet(&dir.path().join("src"));
+    assert!(!ok, "the ledger belongs to the repository root: {out}");
+    let root = dir.path().canonicalize().unwrap();
+    assert!(
+        out.contains(&format!("repository root, {}", root.display()))
+            && !out.contains("not a git repository"),
+        "{out}"
+    );
+    dir.pass();
+}

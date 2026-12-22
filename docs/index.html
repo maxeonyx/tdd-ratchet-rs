@@ -193,7 +193,8 @@
 cargo ratchet
 git add tests src && git commit -m "test: describe expected behavior"
 git push
-<span style="color:var(--comment)"># Wait for the trusted workflow to record pending</span>
+<span style="color:var(--comment)"># Wait for the trusted workflow to record pending, then take its commit</span>
+git restore .test-status.json && git pull
 
 <span style="color:var(--comment)"># 3. Implement the feature</span>
 <span style="color:var(--comment)"># 4. Run and push - the workflow records passing</span>
@@ -207,7 +208,7 @@ curl -Lo ~/.local/bin/cargo-ratchet https://tdd-ratchet.maxeonyx.com/releases/ca
 chmod +x ~/.local/bin/cargo-ratchet</code></pre>
     <p class="install-note">Alternative (build from source; the crates.io <code>tdd-ratchet</code> is an old 0.1.0):</p>
 <pre class="codeblock-wide"><code>cargo install --git https://github.com/maxeonyx/tdd-ratchet-rs --locked</code></pre>
-    <p>Then initialize:</p>
+    <p>It needs <code>cargo nextest</code>. Then initialize:</p>
 <pre><code>cargo ratchet --init</code></pre>
 
     <h2>Status file</h2>
@@ -234,7 +235,7 @@ chmod +x ~/.local/bin/cargo-ratchet</code></pre>
     </p>
 
     <h2>How it enforces TDD</h2>
-    <p>The ratchet checks three things on every run:</p>
+    <p>Four things enforce it:</p>
     <ol style="margin-left: 1.5rem; margin-bottom: 1rem;">
       <li><strong>State transitions</strong> - new tests must fail, passing tests must stay passing, tracked tests must be present.</li>
       <li><strong>Git history</strong> - walks every ledger snapshot after the repository's first adoption snapshot to verify every new test appeared as <code>pending</code> before <code>passing</code>. No test can skip the failing step.</li>

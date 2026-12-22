@@ -115,6 +115,8 @@ struct HistoricalStatusFile {
     schema: Option<String>,
     tests: BTreeMap<String, HistoricalTestEntry>,
     #[serde(default)]
+    checks: BTreeMap<String, HistoricalTestEntry>,
+    #[serde(default)]
     renames: BTreeMap<String, String>,
     // No deny_unknown_fields here → top-level unknowns still tolerated.
 }
@@ -144,10 +146,6 @@ impl StatusFile {
         TrackedStatus {
             tests: self.tests.clone(),
         }
-    }
-
-    pub fn into_tracked_status(self) -> TrackedStatus {
-        TrackedStatus { tests: self.tests }
     }
 
     pub fn working_tree_instructions(&self) -> WorkingTreeInstructions {
@@ -201,14 +199,13 @@ impl StatusFile {
                 source: e,
             })?;
 
+        let states = |entries: BTreeMap<String, HistoricalTestEntry>| {
+            entries.into_iter().map(|(k, v)| (k, v.state())).collect()
+        };
         Ok(StatusFile {
             schema: historical.schema,
-            tests: historical
-                .tests
-                .into_iter()
-                .map(|(k, v)| (k, v.state()))
-                .collect(),
-            checks: BTreeMap::new(),
+            tests: states(historical.tests),
+            checks: states(historical.checks),
             renames: historical.renames,
         })
     }

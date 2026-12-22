@@ -15,7 +15,7 @@ curl -Lo ~/.local/bin/cargo-ratchet https://tdd-ratchet.maxeonyx.com/releases/ca
 chmod +x ~/.local/bin/cargo-ratchet
 ```
 
-This installs the latest release of the `cargo-ratchet` binary, enabling `cargo ratchet` as a subcommand.
+This installs the latest release of the `cargo-ratchet` binary, enabling `cargo ratchet` as a subcommand. It runs the tests with `cargo nextest`, which must be installed too.
 
 Alternative (build from source):
 
@@ -35,7 +35,7 @@ cargo ratchet --version
 
 Every observed failure remains a failure. External checks that a safe test runner cannot observe belong in a separate attestation system; the ratchet has no result-preservation exception.
 
-Use `cargo ratchet --init` once, before enabling the trusted ledger workflow, to create the repository's adoption snapshot. After adoption, treat `.test-status.json` as bot-written output: commit test and implementation changes separately, push each state to a pull request, and wait for the trusted ledger workflow to record `pending` before implementing and `passing` afterward.
+Use `cargo ratchet --init` once, before enabling the trusted ledger workflow, to create the repository's adoption snapshot. After adoption, treat `.test-status.json` as bot-written output: commit test and implementation changes separately, push each state to a pull request, and wait for the trusted ledger workflow to record `pending` before implementing and `passing` afterward. A run leaves its preview in `.test-status.json`, so take the bot's commit with `git restore .test-status.json && git pull`.
 
 Declare a deliberate rename or removal in `.tdd-ratchet.json`. The ratchet validates that instruction, records any rename bridge in the ledger, and keeps removals out of the ledger schema. Remove the instruction file after the bot records the transition.
 

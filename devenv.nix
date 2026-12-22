@@ -16,7 +16,7 @@
     pkgs.gcc
     pkgs.gh
     pkgs.git
-    pkgs.openssl
+    pkgs.jq
     pkgs.pkg-config
     pkgs.rustc
     pkgs.rustfmt

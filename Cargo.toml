@@ -1,6 +1,6 @@
 [package]
 name = "tdd-ratchet"
-version = "1.1.7"
+version = "1.1.8"
 edition = "2024"
 description = "Enforce strict TDD in Rust projects — new tests must fail before they can pass, verified by git history"
 license = "MIT OR Apache-2.0"
@@ -12,7 +12,7 @@ name = "cargo-ratchet"
 path = "src/main.rs"
 
 [dependencies]
-git2 = { version = "0.20", features = ["vendored-openssl"] }
+git2 = { version = "0.20", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

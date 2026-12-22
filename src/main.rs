@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::env;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process;
 
 use tdd_ratchet::errors::format_report;
@@ -9,7 +9,7 @@ use tdd_ratchet::history::{
 };
 use tdd_ratchet::ratchet::evaluate;
 use tdd_ratchet::runner::{TestOutcome, TestResult, run_nextest as execute_nextest};
-use tdd_ratchet::status::{StatusFile, TestState, TrackedStatus, WorkingTreeInstructions};
+use tdd_ratchet::status::{StatusFile, TestState, WorkingTreeInstructions};
 
 const HELP_TEXT: &str = "tdd-ratchet enforces strict TDD for Rust projects. New tests must fail in one committed run before they are allowed to pass in a later committed run, using the trusted `.test-status.json` ledger plus git history as the record.\n\nUsage: cargo ratchet [--init] [--help] [--version [--json]]\n\nPrerequisite:\n  cargo-nextest must be installed and available as `cargo nextest`.\n\nWithout flags, cargo ratchet runs `cargo nextest`, compares the results with the committed ledger, enforces the pending→passing workflow, and writes a preview to `.test-status.json`. On pull requests, the trusted ledger workflow validates and commits that output; developers do not hand-edit it.\n\nOptions:\n  --init          Create the one-time adoption snapshot before enabling the trusted workflow\n  --help, -h      Print help\n  --version, -V   Print version; combine with --json for machine-readable metadata\n  --json          Format --version output as JSON\n\nExamples:\n  $ cargo ratchet --init            # Bootstrap the adoption snapshot once\n  $ cargo ratchet                   # Run tests with ratchet enforcement\n  $ cargo ratchet --version --json  # Print machine-readable version metadata\n";
 
@@ -22,7 +22,7 @@ enum CliAction {
 }
 
 struct GatheredRun {
-    status: TrackedStatus,
+    committed: Option<StatusFile>,
     instructions: WorkingTreeInstructions,
     results: Vec<tdd_ratchet::runner::TestResult>,
     history_violations: Vec<HistoryViolation>,
@@ -106,21 +106,24 @@ fn parse_cli(args: &[String]) -> Result<CliAction, String> {
 }
 
 fn init(status_path: &Path, project_dir: &Path) {
-    if status_path.exists() {
-        eprintln!(
-            "tdd-ratchet: .test-status.json already exists; the ledger cannot be re-initialized."
-        );
-        process::exit(1);
-    }
-
     let prior_snapshots = collect_history_snapshots(project_dir).unwrap_or_else(|e| {
         print_actionable_git_error("failed to inspect git history before initialization", &e);
         process::exit(1);
     });
-    if !prior_snapshots.is_empty() {
-        eprintln!(
-            "tdd-ratchet: this repository already adopted .test-status.json; restore the deleted ledger from history instead of re-initializing it."
-        );
+    let refusal = match (prior_snapshots.is_empty(), status_path.exists()) {
+        (true, false) => None,
+        (true, true) => Some(
+            ".test-status.json exists but is not committed. If `cargo ratchet --init` wrote it, commit it. If plain `cargo ratchet` did, it is only a preview: delete it, then rerun `cargo ratchet --init`.",
+        ),
+        (false, true) => {
+            Some(".test-status.json already exists; the ledger cannot be re-initialized.")
+        }
+        (false, false) => Some(
+            "this repository already adopted .test-status.json; restore the deleted ledger from history instead of re-initializing it.",
+        ),
+    };
+    if let Some(refusal) = refusal {
+        eprintln!("tdd-ratchet: {refusal}");
         process::exit(1);
     }
 
@@ -152,12 +155,15 @@ fn run_ratchet(project_dir: &Path, status_path: &Path) {
     let gathered = gather_run(project_dir);
 
     // ── Phase 2: Evaluate (pure) ────────────────────────────────────
-    let result = evaluate(
-        &gathered.status,
+    let adopted = gathered.committed.is_some() || !gathered.history_violations.is_empty();
+    let committed = gathered.committed.unwrap_or_else(StatusFile::empty);
+    let mut result = evaluate(
+        &committed.tracked_status(),
         &gathered.instructions,
         &gathered.results,
         &gathered.history_violations,
     );
+    result.updated.checks = committed.checks;
 
     // ── Phase 3: Output ─────────────────────────────────────────────
     // Always save the updated status file — valid transitions (new
@@ -177,41 +183,50 @@ fn run_ratchet(project_dir: &Path, status_path: &Path) {
     eprint!("\n{report}");
 
     if has_violations {
+        if !adopted {
+            eprintln!(
+                "tdd-ratchet: no `.test-status.json` is committed here, so every test counts as new. To adopt tdd-ratchet with the tests a project already has, delete the preview this run wrote, then run `cargo ratchet --init` once."
+            );
+        }
         process::exit(1);
     }
 }
 
 fn gather_run(project_dir: &Path) -> GatheredRun {
-    let status = load_committed_status_input(project_dir).into_tracked_status();
+    let committed = load_committed_status_input(project_dir);
     let instructions = load_working_tree_instructions(project_dir);
-    let results = run_nextest(project_dir, true, "cargo ratchet");
     let history_violations = check_history(project_dir).unwrap_or_else(|e| {
         print_actionable_git_error("failed to inspect git history", &e);
         process::exit(1);
     });
+    let results = run_nextest(project_dir, true, "cargo ratchet");
 
     GatheredRun {
-        status,
+        committed,
         instructions,
         results,
         history_violations,
     }
 }
 
-fn load_committed_status_input(project_dir: &Path) -> StatusFile {
-    read_head_status(project_dir)
-        .unwrap_or_else(|e| {
-            print_actionable_git_error("failed to read committed status file", &e);
-            process::exit(1);
-        })
-        .unwrap_or_else(StatusFile::empty)
+fn load_committed_status_input(project_dir: &Path) -> Option<StatusFile> {
+    read_head_status(project_dir).unwrap_or_else(|e| {
+        print_actionable_git_error("failed to read committed status file", &e);
+        process::exit(1);
+    })
 }
 
 fn print_actionable_git_error(operation: &str, error: &git2::Error) {
     let message = match classify_git_error(error) {
-        GitErrorKind::NotGitRepository => {
-            "tdd-ratchet: not a git repository. tdd-ratchet must be run inside a git repository."
-        }
+        GitErrorKind::NotGitRepository => match enclosing_repository_root() {
+            Some(root) => &format!(
+                "tdd-ratchet: the ledger is kept at the top of the repository. Run tdd-ratchet from the repository root, {}",
+                root.display()
+            ),
+            None => {
+                "tdd-ratchet: not a git repository. tdd-ratchet must be run inside a git repository."
+            }
+        },
         GitErrorKind::NoCommitsFound => {
             "tdd-ratchet: no commits found. Commit the project first, then run `cargo ratchet --init` once to create the adoption snapshot before enabling the trusted ledger workflow."
         }
@@ -223,6 +238,11 @@ fn print_actionable_git_error(operation: &str, error: &git2::Error) {
 
     eprintln!("{message}");
     eprintln!("Caused by: {error}");
+}
+
+fn enclosing_repository_root() -> Option<PathBuf> {
+    let repo = git2::Repository::discover(".").ok()?;
+    repo.workdir().map(Path::to_path_buf)
 }
 
 fn classify_git_error(error: &git2::Error) -> GitErrorKind {

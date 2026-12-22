@@ -122,6 +122,7 @@ fn pending_on_a_sibling_branch_does_not_authorize_passing() {
         commit: commit.to_string(),
         parents: parents.iter().map(|parent| (*parent).to_string()).collect(),
         status: serde_json::from_str::<StatusFile>(status).unwrap(),
+        removals: Default::default(),
     };
     let snapshots = vec![
         snapshot("adoption", &[], r#"{"tests":{"existing":"passing"}}"#),
@@ -370,5 +371,138 @@ fn test_first_passing_after_adoption_snapshot_is_flagged() {
         ),
         "Test first passing after the adoption snapshot should be flagged: {violations:?}"
     );
+    dir.pass();
+}
+
+#[test]
+fn only_the_gatekeeper_itself_may_enter_history_passing() {
+    let dir = TestDir::new();
+    init_repo(dir.path());
+
+    write_status(dir.path(), r#"{"tests":{}}"#);
+    commit(dir.path(), "Adopt the ledger");
+    write_status(
+        dir.path(),
+        r#"{"tests":{"a::a$x_tdd_ratchet_gatekeeper":"passing","a::a$tdd_ratchet_gatekeeper":"passing"}}"#,
+    );
+    commit(dir.path(), "Add two passing tests");
+
+    let violations = check_history(dir.path()).unwrap();
+    assert!(
+        matches!(
+            violations.as_slice(),
+            [HistoryViolation::SkippedPending { test, .. }] if test == "a::a$x_tdd_ratchet_gatekeeper"
+        ),
+        "{violations:?}"
+    );
+    dir.pass();
+}
+
+#[test]
+fn a_name_given_up_by_a_recorded_instruction_can_be_used_by_a_new_test() {
+    let dir = TestDir::new();
+    init_repo(dir.path());
+
+    write_status(
+        dir.path(),
+        r#"{"tests":{"retired":"passing","renamed":"passing"}}"#,
+    );
+    commit(dir.path(), "Adopt the ledger");
+
+    fs::write(
+        dir.path().join(".tdd-ratchet.json"),
+        r#"{"renames":{"new_name":"renamed"},"removals":["retired"]}"#,
+    )
+    .unwrap();
+    write_status(
+        dir.path(),
+        r#"{"tests":{"new_name":"passing"},"renames":{"new_name":"renamed"}}"#,
+    );
+    commit(dir.path(), "Retire one test and rename the other");
+    fs::remove_file(dir.path().join(".tdd-ratchet.json")).unwrap();
+    write_status(dir.path(), r#"{"tests":{"new_name":"passing"}}"#);
+    commit(dir.path(), "Clear the instructions");
+
+    write_status(
+        dir.path(),
+        r#"{"tests":{"new_name":"passing","retired":"pending","renamed":"pending"}}"#,
+    );
+    commit(dir.path(), "Record new failing tests under the old names");
+
+    let violations = check_history(dir.path()).unwrap();
+    assert!(
+        violations.is_empty(),
+        "A new test that fails first is not a rewrite of the test that had its name: {violations:?}"
+    );
+
+    write_status(
+        dir.path(),
+        r#"{"tests":{"new_name":"pending","retired":"pending","renamed":"pending"}}"#,
+    );
+    commit(dir.path(), "Downgrade the renamed test");
+    let violations = check_history(dir.path()).unwrap();
+    assert!(
+        matches!(
+            violations.as_slice(),
+            [HistoryViolation::StateRewritten { test, .. }] if test == "new_name"
+        ),
+        "A renamed test keeps its own history: {violations:?}"
+    );
+    dir.pass();
+}
+
+/// Adopts, then downgrades a test: a violation only the full history shows.
+fn repo_with_a_violation_in_its_past(dir: &Path) {
+    init_repo(dir);
+    git(dir, &["config", "uploadpack.allowFilter", "true"]);
+    write_status(dir, r#"{"tests":{"existing":"passing"}}"#);
+    commit(dir, "Adopt the ledger");
+    write_status(dir, r#"{"tests":{"existing":"pending"}}"#);
+    commit(dir, "Rewrite passing as pending");
+}
+
+fn clone(dir: &Path, option: &str) {
+    git(
+        dir,
+        &[
+            "clone",
+            option,
+            &format!("file://{}/source", dir.display()),
+            "clone",
+        ],
+    );
+}
+
+#[test]
+fn a_shallow_clone_is_refused_instead_of_passing_unchecked() {
+    let dir = TestDir::new();
+    let (source, cloned) = (dir.path().join("source"), dir.path().join("clone"));
+    fs::create_dir(&source).unwrap();
+    repo_with_a_violation_in_its_past(&source);
+    clone(dir.path(), "--depth=1");
+
+    let error = check_history(&cloned)
+        .expect_err("a cut-off history hides its violations")
+        .to_string();
+    assert!(error.contains("git fetch --unshallow"), "{error}");
+
+    git(&cloned, &["fetch", "--unshallow"]);
+    assert_eq!(check_history(&cloned).unwrap().len(), 1);
+    dir.pass();
+}
+
+#[test]
+fn a_partial_clone_says_how_to_get_the_missing_ledger_versions() {
+    let dir = TestDir::new();
+    let (source, cloned) = (dir.path().join("source"), dir.path().join("clone"));
+    fs::create_dir(&source).unwrap();
+    repo_with_a_violation_in_its_past(&source);
+    clone(dir.path(), "--filter=blob:none");
+
+    let error = check_history(&cloned).unwrap_err().to_string();
+    assert!(error.contains("git fetch --refetch --no-filter"), "{error}");
+
+    git(&cloned, &["fetch", "--refetch", "--no-filter"]);
+    assert_eq!(check_history(&cloned).unwrap().len(), 1);
     dir.pass();
 }

@@ -2,6 +2,7 @@
 // libtest-json structured output.
 
 use serde::Deserialize;
+use std::collections::BTreeSet;
 use std::fmt;
 use std::io;
 use std::path::Path;
@@ -52,6 +53,8 @@ impl CommandExecutor for ProcessExecutor {
 pub enum NextestError {
     Start(io::Error),
     Failed(CommandOutput),
+    /// Names that Nextest reported for more than one test.
+    AmbiguousNames(BTreeSet<String>),
 }
 
 impl fmt::Display for NextestError {
@@ -63,6 +66,19 @@ impl fmt::Display for NextestError {
                 "`cargo nextest` failed ({})\n{}{}",
                 output.status, output.stdout, output.stderr
             ),
+            Self::AmbiguousNames(names) => {
+                writeln!(
+                    formatter,
+                    "these names each belong to more than one test, so the ratchet cannot tell which one failed first:"
+                )?;
+                for name in names {
+                    writeln!(formatter, "    ✗ {name}")?;
+                }
+                write!(
+                    formatter,
+                    "Nextest names a test `package::target$path`, which is the same for a library and a binary or test file of the same name. Rename one of the tests, its module or its target."
+                )
+            }
         }
     }
 }
@@ -119,10 +135,25 @@ pub fn run_nextest_with_executor(
         return Err(NextestError::Failed(output));
     }
 
+    let results = parse_nextest_output(&output.stdout);
+    let ambiguous = names_used_more_than_once(&results);
+    if !ambiguous.is_empty() {
+        return Err(NextestError::AmbiguousNames(ambiguous));
+    }
+
     Ok(TestRun {
-        results: parse_nextest_output(&output.stdout),
+        results,
         stderr: output.stderr,
     })
+}
+
+fn names_used_more_than_once(results: &[TestResult]) -> BTreeSet<String> {
+    let mut seen = BTreeSet::new();
+    results
+        .iter()
+        .filter(|result| !seen.insert(&result.name))
+        .map(|result| result.name.clone())
+        .collect()
 }
 
 #[derive(Deserialize)]
@@ -136,9 +167,10 @@ struct TestEvent {
 /// Parse nextest libtest-json output into per-test results.
 ///
 /// Each JSON line with `"type":"test"` and `"event":"ok"|"failed"|"ignored"`
-/// produces a TestResult. The full nextest name is preserved as-is
+/// produces a TestResult under the full nextest name
 /// (e.g. `my-crate::tests$test_name`).
 pub fn parse_nextest_output(output: &str) -> Vec<TestResult> {
+    let mut started = BTreeSet::new();
     let mut results = Vec::new();
     for line in output.lines() {
         let Ok(event) = serde_json::from_str::<TestEvent>(line) else {
@@ -147,20 +179,36 @@ pub fn parse_nextest_output(output: &str) -> Vec<TestResult> {
         if event.kind != "test" {
             continue;
         }
+        let Some(name) = event.name else {
+            continue;
+        };
         let outcome = match event.event.as_str() {
+            "started" => {
+                started.insert(name);
+                continue;
+            }
             "ok" => TestOutcome::Passed,
             "failed" => TestOutcome::Failed,
             "ignored" => TestOutcome::Ignored,
-            _ => continue, // "started" etc.
+            _ => continue,
         };
-        let Some(full_name) = event.name else {
-            continue;
-        };
-        // Keep the full nextest name as-is (e.g. "my-crate::tests$test_one")
         results.push(TestResult {
-            name: full_name,
+            name: without_attempt_number(name, &started),
             outcome,
         });
     }
     results
+}
+
+/// Nextest finishes a retried test as `name#attempt`, having started it as `name`.
+fn without_attempt_number(name: String, started: &BTreeSet<String>) -> String {
+    if started.contains(&name) {
+        return name;
+    }
+    match name.rsplit_once('#') {
+        Some((test, attempt)) if started.contains(test) && attempt.parse::<u32>().is_ok() => {
+            test.to_string()
+        }
+        _ => name,
+    }
 }

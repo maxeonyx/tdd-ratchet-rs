@@ -17,7 +17,6 @@ fn help_examples() {
             fixture.file("src/lib.rs", "");
             fixture.env("PATH", std::env::var("PATH").expect("PATH should exist"));
             fixture.env("GIT_CONFIG_NOSYSTEM", "1");
-            fixture.env("OPENSSL_NO_VENDOR", "1");
             if let Ok(rustup_home) = std::env::var("RUSTUP_HOME") {
                 fixture.env("RUSTUP_HOME", rustup_home);
             }
