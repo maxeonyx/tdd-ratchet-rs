@@ -221,3 +221,53 @@ fn multiple_suites_combined() {
         }
     );
 }
+
+#[test]
+fn a_retried_test_is_reported_under_its_own_name() {
+    let output = r#"{"type":"suite","event":"started","test_count":3}
+{"type":"test","event":"started","name":"my-crate::lib$flaky"}
+{"type":"test","event":"started","name":"my-crate::lib$red"}
+{"type":"test","event":"started","name":"my-crate::lib$case#2"}
+{"type":"test","event":"ok","name":"my-crate::lib$flaky#2","exec_time":0.001}
+{"type":"test","event":"failed","name":"my-crate::lib$red#3","exec_time":0.001}
+{"type":"test","event":"ok","name":"my-crate::lib$case#2","exec_time":0.001}
+"#;
+    let results = parse_nextest_output(output);
+
+    let names: Vec<&str> = results.iter().map(|result| result.name.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "my-crate::lib$flaky",
+            "my-crate::lib$red",
+            "my-crate::lib$case#2"
+        ],
+        "Nextest appends the attempt number to a retried test, which must not make it another test"
+    );
+}
+
+#[test]
+fn tests_that_nextest_reports_under_one_name_are_refused() {
+    let mut executor = FakeExecutor {
+        output: Some(CommandOutput {
+            success: false,
+            code: Some(100),
+            status: "exit status: 100".into(),
+            stdout: r#"{"type":"test","event":"failed","name":"foo::foo$works"}
+{"type":"test","event":"ok","name":"foo::foo$works"}
+{"type":"test","event":"ok","name":"foo::foo$other"}
+"#
+            .into(),
+            stderr: String::new(),
+        }),
+    };
+
+    let error = run_nextest_with_executor(Path::new("."), &mut executor)
+        .expect_err("a library's failing test must not hide behind its binary's passing one")
+        .to_string();
+
+    assert!(
+        error.contains("foo::foo$works") && !error.contains("foo::foo$other"),
+        "the error should name exactly the ambiguous test: {error}"
+    );
+}

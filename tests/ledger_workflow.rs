@@ -1,4 +1,10 @@
+mod common;
+
+use common::TestDir;
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::process::{Command, Output, Stdio};
 
 #[test]
 fn privileged_ledger_workflow_enforces_the_writer_boundary() {
@@ -108,4 +114,191 @@ fn writer_serializes_runs_and_commits_against_verified_head() {
             && workflow.contains("force=false"),
         "the status commit must use the verified PR head as its parent and reject stale ref updates"
     );
+}
+
+/// The shell script of a workflow step, as the runner would get it.
+fn step_script(step: &str) -> String {
+    let workflow = fs::read_to_string(".github/workflows/ledger.yml").unwrap();
+    let (_, after_name) = workflow
+        .split_once(&format!("- name: {step}\n"))
+        .unwrap_or_else(|| panic!("the workflow has no step `{step}`"));
+    let (_, script) = after_name.split_once("        run: |\n").unwrap();
+    script
+        .lines()
+        .map_while(|line| match line {
+            "" => Some("\n".to_string()),
+            _ => line
+                .strip_prefix("          ")
+                .map(|line| format!("{line}\n")),
+        })
+        .collect()
+}
+
+/// Runs a step's script as the runner does, with `gh` answered by `gh_stub`.
+fn run_step(dir: &Path, step: &str, gh_stub: &str, env: &[(&str, &str)]) -> Output {
+    let bin = dir.join("stub-bin");
+    fs::create_dir_all(&bin).unwrap();
+    fs::write(bin.join("gh"), format!("#!/usr/bin/env bash\n{gh_stub}")).unwrap();
+    fs::set_permissions(bin.join("gh"), fs::Permissions::from_mode(0o755)).unwrap();
+
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    Command::new("bash")
+        .args(["--noprofile", "--norc", "-eo", "pipefail", "-c"])
+        .arg(step_script(step))
+        .current_dir(dir)
+        .envs(env.iter().copied())
+        .env("PATH", path)
+        .env("REPOSITORY", "owner/repo")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("HOME", dir)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap()
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .args(["-c", "user.name=Test", "-c", "user.email=test@test.com"])
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("HOME", dir)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "git {args:?}: {output:?}");
+    String::from_utf8(output.stdout).unwrap().trim().to_string()
+}
+
+fn commit_ledger(dir: &Path, tests: &str) {
+    fs::write(
+        dir.join(".test-status.json"),
+        format!(r#"{{"tests":{tests}}}"#),
+    )
+    .unwrap();
+    git(dir, &["add", ".test-status.json"]);
+    git(dir, &["commit", "-m", "Record the ledger"]);
+}
+
+#[test]
+fn validator_rejects_ledger_edits_made_in_a_merge_commit() {
+    let dir = TestDir::new();
+    let repo = dir.path();
+    git(repo, &["init", "-b", "main"]);
+    git(repo, &["remote", "add", "origin", "."]);
+    commit_ledger(repo, r#"{"old":"passing","kept":"passing"}"#);
+    git(repo, &["checkout", "-b", "feature"]);
+    commit_ledger(
+        repo,
+        r#"{"old":"passing","kept":"passing","ours":"pending"}"#,
+    );
+    git(repo, &["checkout", "main"]);
+    commit_ledger(repo, r#"{"kept":"passing","theirs":"pending"}"#);
+    let base = git(repo, &["rev-parse", "HEAD"]);
+
+    let validate_merge_with = |tests: &str| {
+        git(repo, &["checkout", "--detach", "feature"]);
+        git(repo, &["merge", "--no-commit", "-s", "ours", "main"]);
+        commit_ledger(repo, tests);
+        let every_ledger_commit_is_the_bots = r#"case "$*" in
+              *verification.verified*) echo true ;;
+              *author.login*) echo 'github-actions[bot]' ;;
+              *committer.login*) echo web-flow ;;
+            esac"#;
+        run_step(
+            repo,
+            "Reject ordinary ledger edits",
+            every_ledger_commit_is_the_bots,
+            &[
+                ("BASE_SHA", &base),
+                ("HEAD_SHA", &git(repo, &["rev-parse", "HEAD"])),
+            ],
+        )
+    };
+
+    let combined = validate_merge_with(r#"{"kept":"passing","ours":"pending","theirs":"pending"}"#);
+    assert!(
+        combined.status.success(),
+        "a merge that combines both sides is honest: {combined:?}"
+    );
+    for (edit, tests) in [
+        (
+            "invents a pending test",
+            r#"{"kept":"passing","ours":"pending","theirs":"pending","cheat":"pending"}"#,
+        ),
+        (
+            "promotes a test",
+            r#"{"kept":"passing","ours":"passing","theirs":"pending"}"#,
+        ),
+        ("drops a test", r#"{"ours":"pending","theirs":"pending"}"#),
+    ] {
+        let output = validate_merge_with(tests);
+        assert!(
+            !output.status.success(),
+            "a merge that {edit} edits the ledger: {output:?}"
+        );
+    }
+    dir.pass();
+}
+
+/// Runs the privileged step over two ledgers; `Some` is the ref update it sent.
+fn write_ledger(previous: &str, next: &str, head_ref: &str) -> Option<String> {
+    let dir = TestDir::new();
+    fs::create_dir(dir.path().join("ledger-output")).unwrap();
+    fs::write(dir.path().join("ledger-output/.test-status.json"), next).unwrap();
+    fs::write(dir.path().join("previous.json"), previous).unwrap();
+
+    let github = r#"case "$*" in
+          "pr view"*) echo "$HEAD_SHA" ;;
+          *contents/.test-status.json*) base64 -w0 previous.json ;;
+          *contents/*) exit 1 ;;
+          *"-X PATCH"*) echo "$*" >patched ;;
+          *) cat >/dev/null; echo 0123456789 ;;
+        esac"#;
+    let output = run_step(
+        dir.path(),
+        "Validate and commit only the ledger",
+        github,
+        &[
+            ("HEAD_REF", head_ref),
+            ("HEAD_SHA", "abc"),
+            ("PR_NUMBER", "1"),
+        ],
+    );
+    let patched = fs::read_to_string(dir.path().join("patched")).ok();
+    assert_eq!(output.status.success(), patched.is_some(), "{output:?}");
+    dir.pass();
+    patched
+}
+
+#[test]
+fn writer_updates_the_pull_requests_own_branch_whatever_its_name() {
+    let ledger = r#"{"tests":{"a":"pending"}}"#;
+    for (branch, path) in [
+        ("feature/a", "git/refs/heads/feature/a "),
+        // Unescaped, everything from the `#` is dropped and `main` moves.
+        ("main#1", "git/refs/heads/main%231 "),
+        ("ma%69n", "git/refs/heads/ma%2569n "),
+    ] {
+        let update = write_ledger(ledger, ledger, branch).expect("a valid ledger is written");
+        assert!(update.contains(path), "{branch}: {update}");
+    }
+}
+
+#[test]
+fn writer_lets_only_the_gatekeeper_itself_start_out_passing() {
+    let previous = r#"{"tests":{}}"#;
+    let gatekeeper = r#"{"tests":{"a::b$tests::tdd_ratchet_gatekeeper":"passing"}}"#;
+    let feature = r#"{"tests":{"a::b$feature_tdd_ratchet_gatekeeper":"passing"}}"#;
+
+    assert!(write_ledger(previous, gatekeeper, "feature").is_some());
+    assert_eq!(write_ledger(previous, feature, "feature"), None);
+}
+
+#[test]
+fn writer_rejects_changed_checks() {
+    let previous = r#"{"tests":{},"checks":{"clippy":"pending"}}"#;
+
+    assert!(write_ledger(previous, previous, "feature").is_some());
+    let promoted = r#"{"tests":{},"checks":{"clippy":"passing"}}"#;
+    assert_eq!(write_ledger(previous, promoted, "feature"), None);
 }

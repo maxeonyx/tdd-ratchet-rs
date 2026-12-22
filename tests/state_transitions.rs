@@ -449,3 +449,27 @@ fn successful_removal_is_transient_in_output() {
         "Successful removal should not persist removals: {output_json}"
     );
 }
+
+#[test]
+fn only_the_gatekeeper_itself_may_start_out_passing() {
+    let outcome = evaluate(
+        &status(&[]).tracked_status(),
+        &instructions(&[], &[]),
+        &results(&[
+            ("a::gatekeeper$tdd_ratchet_gatekeeper", TestOutcome::Passed),
+            ("b::b$tests::tdd_ratchet_gatekeeper", TestOutcome::Passed),
+            ("a::a$feature_tdd_ratchet_gatekeeper", TestOutcome::Passed),
+        ]),
+        &[],
+    );
+
+    let refused: Vec<String> = outcome
+        .violations
+        .iter()
+        .map(|violation| format!("{violation:?}"))
+        .collect();
+    assert_eq!(
+        refused,
+        [r#"NewTestPassed { test: "a::a$feature_tdd_ratchet_gatekeeper" }"#]
+    );
+}
