@@ -23,4 +23,8 @@ cargo ratchet         # Verify history and preview the next trusted ledger state
 cargo ratchet --init  # One-time adoption snapshot, before enabling the trusted workflow
 ```
 
-After adoption, do not commit `.test-status.json` by hand. Push each red or green code commit to a pull request and let the trusted ledger workflow record the corresponding status, then take its commit with `git restore .test-status.json && git pull`. Put deliberate test `renames` or `removals` in `.tdd-ratchet.json`.
+After adoption, do not commit `.test-status.json` by hand. Push each red or green code commit to a pull request and let the trusted ledger workflow record the corresponding status, then take its commit with `git restore .test-status.json && git pull`. Put deliberate test renames or removals in `.tdd-ratchet.json`, with names as the ledger spells them, and delete it once the workflow has recorded them:
+
+```json
+{"renames": {"<new name>": "<old name>"}, "removals": ["<name>"]}
+```

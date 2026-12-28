@@ -227,7 +227,7 @@ fn format_disappeared_tests(violations: &[&Violation]) -> ReportSection {
             "It relies on `.test-status.json` as the committed record of which tests define the project's expected behavior, so missing tests could hide deleted coverage or an undeclared rename.",
         ),
         problem: format!("{count} tracked {test_word} listed in `.test-status.json` but missing from the current test run."),
-        fix: "Check whether the test was accidentally deleted, skipped, or renamed. If you removed it intentionally, add its tracked name to the `removals` list in `.tdd-ratchet.json`, run `cargo ratchet`, and push the test removal with that instruction so the trusted workflow can update the ledger. If it was renamed, add a valid `renames` entry to `.tdd-ratchet.json` so tdd-ratchet can bridge the committed old name to the observed new name, then push the rename and instruction together. Otherwise restore the missing test so the committed behavior is still exercised.".into(),
+        fix: "Check whether the test was accidentally deleted, skipped, or renamed. If you removed it intentionally, add its tracked name to the `removals` list in `.tdd-ratchet.json`, run `cargo ratchet`, and push the test removal with that instruction so the trusted workflow can update the ledger. If it was renamed, put `{\"renames\": {\"<new name>\": \"<old name>\"}}` in `.tdd-ratchet.json`, with both names as this report spells them, then push the rename and instruction together. Otherwise restore the missing test so the committed behavior is still exercised.".into(),
         details,
         extra: None,
     }
@@ -262,7 +262,7 @@ fn format_rename_violations(rename_violations: &[&Violation]) -> ReportSection {
             "When a test is renamed, it needs a valid identity bridge so the existing test history is preserved instead of looking like one test disappeared and a different one appeared.",
         ),
         problem: "A rename instruction is invalid, so tdd-ratchet cannot safely connect the committed test history to the currently observed test name.".into(),
-        fix: "To fix it, correct the `renames` entry in `.tdd-ratchet.json` so it bridges one committed old name to one observed new name, remove any stale or conflicting mappings, and push the instruction with the renamed test so the trusted workflow can update the ledger.".into(),
+        fix: "To fix it, correct the `renames` entry in `.tdd-ratchet.json` so it maps one observed new name to one committed old name, as in `{\"renames\": {\"<new name>\": \"<old name>\"}}`, remove any stale or conflicting mappings, and push the instruction with the renamed test so the trusted workflow can update the ledger.".into(),
         details,
         extra: None,
     }
