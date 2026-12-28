@@ -19,7 +19,7 @@
 
 ### New user stories
 
-12. ~~As a user of tdd-ratchet, I want to rename tests without the ratchet treating the new name as a brand-new test. A `renames` section in `.tdd-ratchet.json` declares `old_name → new_name` mappings. The ratchet validates that the old name existed and the new name appears in test results, then transfers the state and records the bridge in the generated ledger.~~ ✅
+12. ~~As a user of tdd-ratchet, I want to rename tests without the ratchet treating the new name as a brand-new test. A `renames` section in `.tdd-ratchet.json` declares `new_name → old_name` mappings. The ratchet validates that the old name existed and the new name appears in test results, then transfers the state and records the bridge in the generated ledger.~~ ✅
 13. ~~As a user of tdd-ratchet, I want the status file in my working tree to be _output only_ — the ratchet reads its input from the last committed `.test-status.json` in git history (or the earliest commit containing it), not from the working tree. This prevents bypassing the ratchet by manually editing the status file. The baseline concept may be simplified or eliminated — if the ratchet walks back to the first commit that contains `.test-status.json`, that _is_ the baseline.~~ ✅
 14. ~~As a user of tdd-ratchet, I want the ratchet output to be self-documenting. When a violation occurs, it should explain: (a) why the ratchet exists (enforcing test-first discipline), (b) what the specific violation is, (c) what to do about it (e.g. rebase tests and implementation into separate commits). A first-time user encountering the ratchet should understand it without reading external docs.~~ ✅
 
