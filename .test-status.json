@@ -28,7 +28,7 @@
     "tdd-ratchet::end_to_end$running_in_a_subdirectory_names_the_repository_root": "passing",
     "tdd-ratchet::end_to_end$running_in_repo_without_commits_shows_init_guidance": "passing",
     "tdd-ratchet::end_to_end$running_outside_git_repo_shows_actionable_error": "passing",
-    "tdd-ratchet::end_to_end$site_opens_with_a_refused_test": "pending",
+    "tdd-ratchet::end_to_end$site_opens_with_a_refused_test": "passing",
     "tdd-ratchet::end_to_end$stale_rename_mapping_warns_but_does_not_fail": "passing",
     "tdd-ratchet::end_to_end$two_new_tests_one_passes_one_fails": "passing",
     "tdd-ratchet::end_to_end$uncommitted_status_file_edits_do_not_change_ratchet_input": "passing",
