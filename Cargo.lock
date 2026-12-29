@@ -1131,7 +1131,7 @@ dependencies = [
 
 [[package]]
 name = "tdd-ratchet"
-version = "1.1.9"
+version = "1.1.10"
 dependencies = [
  "assert_cmd",
  "git2",
