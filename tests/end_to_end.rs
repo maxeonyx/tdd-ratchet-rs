@@ -741,6 +741,49 @@ fn cheater_test() {
     dir.pass();
 }
 
+/// The demo that opens the site is a real run. The whole output has timings, a
+/// temporary path and paragraph-long lines, so it is cut at each `[...]` and
+/// before the closing rule.
+#[test]
+fn site_opens_with_a_refused_test() {
+    let shown = "\
+[...]
+tdd-ratchet: strict TDD violation
+[...]
+    ✗ New test passed without failing first: test-project::cheater$cheater_test";
+
+    let dir = TestDir::new();
+    create_test_project(dir.path());
+    let (ok, out) = run_ratchet_init(dir.path());
+    assert!(ok, "init should succeed: {out}");
+    add_gatekeeper(dir.path());
+    git_add_commit(dir.path(), "Init ratchet");
+    set_test_file(
+        dir.path(),
+        "cheater.rs",
+        "#[test]\nfn cheater_test() {\n    assert!(true);\n}\n",
+    );
+
+    let (ok, out) = run_ratchet(dir.path());
+    assert!(!ok, "the ratchet should refuse the new test: {out}");
+    let mut printed = out.lines();
+    for line in shown.lines().filter(|line| *line != "[...]") {
+        assert!(
+            printed.any(|real| real == line),
+            "the run must print this line, below the ones shown before it:\n{line}\n\nIt printed:\n{out}"
+        );
+    }
+
+    let demo = format!("<pre><span class=\"cmd\">$ cargo ratchet</span>\n{shown}</pre>");
+    let site = include_str!("../docs/index.html");
+    let first_block = site.find("<pre").map_or("", |start| &site[start..]);
+    assert!(
+        first_block.starts_with(&demo),
+        "the first code block in docs/index.html must be this real run:\n{demo}"
+    );
+    dir.pass();
+}
+
 #[test]
 fn rename_is_rejected_when_old_name_still_appears_in_results() {
     let dir = TestDir::new();
